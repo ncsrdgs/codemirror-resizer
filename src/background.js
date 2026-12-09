@@ -45,6 +45,11 @@ async function checkForUpdates() {
     const latest  = release.tag_name.replace(/^v/i, '');
     const current = chrome.runtime.getManifest().version;
     const hasUpdate = compareVersions(latest, current) > 0;
+    const releaseNotes = (release.body || '').substring(0, 400);
+
+    // Só reexibe o aviso se for uma versão nova; dispensa anterior continua valendo.
+    const stored = await chrome.storage.local.get(['latestVersion', 'updateDismissed']);
+    const updateDismissed = stored.latestVersion === latest && stored.updateDismissed === true;
 
     // Persiste resultado para o popup consultar sem nova requisição
     await chrome.storage.local.set({
@@ -53,12 +58,12 @@ async function checkForUpdates() {
       currentVersion:   current,
       downloadUrl:      release.zipball_url,
       releaseUrl:       release.html_url,
-      releaseNotes:     (release.body || '').substring(0, 400),
+      releaseNotes,
       lastChecked:      Date.now(),
-      updateDismissed:  false
+      updateDismissed
     });
 
-    if (hasUpdate) {
+    if (hasUpdate && !updateDismissed) {
       chrome.action.setBadgeText({ text: '!' });
       chrome.action.setBadgeBackgroundColor({ color: '#ef4444' });
 
@@ -74,7 +79,7 @@ async function checkForUpdates() {
     }
 
     console.log(`[CMR] Versão atual: ${current} | Última: ${latest} | Atualização: ${hasUpdate}`);
-    return { hasUpdate, latest, current, releaseUrl: release.html_url, downloadUrl: release.zipball_url };
+    return { hasUpdate, latest, current, releaseNotes, releaseUrl: release.html_url, downloadUrl: release.zipball_url };
 
   } catch (e) {
     console.warn('[CMR] Erro ao verificar atualizações:', e.message);
