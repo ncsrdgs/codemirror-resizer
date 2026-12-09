@@ -9,15 +9,17 @@ class CodeMirrorResizer {
     constructor() {
         this.isEnabled = true;
         this.fontSize = 14;
-        this.observer = null;
+        this.isReady = false;
+        this.activeResize = null;
         this.processedEditors = new WeakSet();
         
         this.init();
     }
 
     async init() {
+        this.attachDocumentListeners();
         await this.loadSettings();
-        this.startObserver();
+        this.isReady = true;
         this.processExistingEditors();
     }
 
@@ -68,34 +70,8 @@ class CodeMirrorResizer {
         }
     }
 
-    startObserver() {
-        if (this.observer) {
-            this.observer.disconnect();
-        }
-
-        if (!document.body) {
-            if (document.readyState === 'loading') {
-                document.addEventListener('DOMContentLoaded', () => this.startObserver());
-            } else {
-                setTimeout(() => this.startObserver(), 100);
-            }
-            return;
-        }
-
-        let _cmDebounceTimer = null;
-        this.observer = new MutationObserver(() => {
-            clearTimeout(_cmDebounceTimer);
-            _cmDebounceTimer = setTimeout(() => this.processExistingEditors(), 150);
-        });
-
-        this.observer.observe(document.body, {
-            childList: true,
-            subtree: true
-        });
-    }
-
     processExistingEditors() {
-        if (!this.isEnabled) return;
+        if (!this.isEnabled || !this.isReady) return;
         
         const codeMirrors = document.querySelectorAll('.CodeMirror');
         codeMirrors.forEach(cm => {
@@ -129,59 +105,33 @@ class CodeMirrorResizer {
     }
 
     attachResizeHandlers(cm, resizeHandle) {
-        let isResizing = false;
-        let startY, startHeight;
-        
-        const handleMouseDown = (e) => {
-            isResizing = true;
-            startY = e.clientY;
-            startHeight = cm.offsetHeight;
+        resizeHandle.addEventListener('mousedown', (e) => {
+            this.activeResize = { cm, startY: e.clientY, startHeight: cm.offsetHeight };
             e.preventDefault();
             e.stopPropagation();
             document.body.style.userSelect = 'none';
             document.body.style.cursor = 'nwse-resize';
-        };
-        
-        const handleMouseMove = (e) => {
-            if (!isResizing) return;
-            
-            const deltaY = e.clientY - startY;
-            const newHeight = Math.max(50, startHeight + deltaY);
-            
+        });
+    }
+
+    // Um único par de listeners evita vazamento ao remover editores do DOM.
+    attachDocumentListeners() {
+        document.addEventListener('mousemove', (e) => {
+            if (!this.activeResize) return;
+
+            const { cm, startY, startHeight } = this.activeResize;
+            const newHeight = Math.max(50, startHeight + (e.clientY - startY));
+
             cm.style.height = `${newHeight}px`;
-            
-            if (cm.CodeMirror) {
-                cm.CodeMirror.setSize(null, newHeight);
-                cm.CodeMirror.refresh();
-            }
-        };
-        
-        const handleMouseUp = () => {
-            if (isResizing) {
-                isResizing = false;
-                document.body.style.userSelect = '';
-                document.body.style.cursor = '';
-            }
-        };
-        
-        resizeHandle.addEventListener('mousedown', handleMouseDown);
-        document.addEventListener('mousemove', handleMouseMove);
-        document.addEventListener('mouseup', handleMouseUp);
-        
-        if (document.body) {
-            const cleanupObserver = new MutationObserver(() => {
-                if (!document.body.contains(cm)) {
-                    document.removeEventListener('mousemove', handleMouseMove);
-                    document.removeEventListener('mouseup', handleMouseUp);
-                    cleanupObserver.disconnect();
-                }
-            });
-            
-            cleanupObserver.observe(document.body, {
-                childList: true,
-                subtree: true
-            });
-        }
+            cm.dispatchEvent(new CustomEvent('cmr:resize', { detail: newHeight }));
+        });
+
+        document.addEventListener('mouseup', () => {
+            if (!this.activeResize) return;
+            this.activeResize = null;
+            document.body.style.userSelect = '';
+            document.body.style.cursor = '';
+        });
     }
 
     toggleAllEditors() {
@@ -640,20 +590,23 @@ if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage)
 // FIX: Debounce no MutationObserver para evitar loop infinito.
 // Sem debounce, injectMappingToolbar() modifica o DOM → dispara o observer
 // → chama injectMappingToolbar() novamente → loop que trava a página.
-let _mappingDebounceTimer = null;
-const _debouncedInject = () => {
-  clearTimeout(_mappingDebounceTimer);
-  _mappingDebounceTimer = setTimeout(() => injectMappingToolbar(), 300);
+let _domDebounceTimer = null;
+const _onDomChange = () => {
+  clearTimeout(_domDebounceTimer);
+  _domDebounceTimer = setTimeout(() => {
+    resizer.processExistingEditors();
+    injectMappingToolbar();
+  }, 300);
+};
+
+const _startDomObserver = () => {
+  new MutationObserver(_onDomChange).observe(document.body, { childList: true, subtree: true });
 };
 
 if (document.body) {
-  const mappingObserver = new MutationObserver(_debouncedInject);
-  mappingObserver.observe(document.body, { childList: true, subtree: true });
+  _startDomObserver();
 } else {
-  document.addEventListener('DOMContentLoaded', () => {
-    const mappingObserver = new MutationObserver(_debouncedInject);
-    mappingObserver.observe(document.body, { childList: true, subtree: true });
-  });
+  document.addEventListener('DOMContentLoaded', _startDomObserver);
 }
 
 injectMappingToolbar();

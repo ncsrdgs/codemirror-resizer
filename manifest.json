@@ -30,6 +30,13 @@
       "css": ["src/styles.css"],
       "js": ["src/content.js"],
       "run_at": "document_idle"
+    },
+    {
+      "matches": ["<all_urls>"],
+      "all_frames": true,
+      "js": ["src/page/cm-bridge.js"],
+      "world": "MAIN",
+      "run_at": "document_idle"
     }
   ],
   "icons": {
